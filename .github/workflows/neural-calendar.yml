@@ -1,439 +1,220 @@
-name: Neural Calendar
-
+name: Neural calendar
 on:
+  workflow_dispatch:
   schedule:
     - cron: '7 * * * *'
-  workflow_dispatch:
   push:
     paths:
+      - '.github/workflows/neural-views.yml'
       - '.github/workflows/neural-calendar.yml'
-
 permissions:
   contents: write
-
-concurrency: profile-calendar
-
+concurrency: profile-activity
 jobs:
-  generate:
+  refresh:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Generate Animated Neural Calendar
+      - name: Draw activity calendar
         env:
           GH_TOKEN: ${{ github.token }}
         shell: python
         run: |
-          import os
-          import json
-          import calendar
-          import datetime as dt
-          import urllib.request
-          from zoneinfo import ZoneInfo
-
-          now = dt.datetime.now(ZoneInfo("Asia/Dhaka"))
-          username = os.environ["GITHUB_REPOSITORY_OWNER"]
-
-          first = now.replace(
-              day=1, hour=0, minute=0,
-              second=0, microsecond=0
-          )
-
-          def timestamp(t):
-              return t.astimezone(
-                  dt.timezone.utc
-              ).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-          fields = []
-
-          for i in range(now.day):
-              start = first + dt.timedelta(days=i)
-              end = min(
-                  now,
-                  start + dt.timedelta(days=1, seconds=-1)
-              )
-
-              fields.append(
-                  f'd{i+1}: contributionsCollection('
-                  f'from:"{timestamp(start)}",'
-                  f'to:"{timestamp(end)}")'
-                  '{totalCommitContributions}'
-              )
-
-          query = """
-          query($login:String!){
-            user(login:$login){
-              repositories(
-                privacy:PUBLIC,
-                ownerAffiliations:[OWNER]
-              ){
-                totalCount
-              }
-          """ + "\n".join(fields) + "}}"
-
-          payload = {
-              "query": query,
-              "variables": {"login": username}
-          }
-
-          request = urllib.request.Request(
-              "https://api.github.com/graphql",
-              data=json.dumps(payload).encode(),
-              headers={
-                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
-                  "Content-Type": "application/json"
-              }
-          )
-
-          with urllib.request.urlopen(request, timeout=60) as response:
-              result = json.load(response)
-
-          if result.get("errors"):
-              raise RuntimeError(result["errors"])
-
-          user = result["data"]["user"]
-          repos = user["repositories"]["totalCount"]
-
-          counts = {
-              i: user[f"d{i}"]["totalCommitContributions"]
-              for i in range(1, now.day + 1)
-          }
-
-          weeks = calendar.Calendar(6).monthdayscalendar(
-              now.year, now.month
-          )
-
-          height = 225 + len(weeks) * 96
-
-          svg = [
-              f'<svg xmlns="http://www.w3.org/2000/svg" '
-              f'width="1080" height="{height}" '
-              f'viewBox="0 0 1080 {height}" '
-              f'font-family="Segoe UI,Arial,sans-serif">'
-          ]
-
-          add = svg.append
-
-          add("""
+          import calendar, datetime as dt, json, os, pathlib, urllib.request
+          import time
+          now=dt.datetime.now(dt.timezone(dt.timedelta(hours=6)))
+          def load_counts(now):
+              first=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+              def stamp(t):
+                  return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              fields=[]
+              for i in range(now.day):
+                  begin=first+dt.timedelta(days=i)
+                  end=min(now,begin+dt.timedelta(days=1,seconds=-1))
+                  fields.append(f'd{i+1}:contributionsCollection(from:"{stamp(begin)}",to:"{stamp(end)}"){{totalCommitContributions}}')
+              query='query($login:String!){user(login:$login){repositories(privacy:PUBLIC,ownerAffiliations:[OWNER]){totalCount} '+ ' '.join(fields)+'}}'
+              data=dict(query=query,variables=dict(login=os.environ["GITHUB_REPOSITORY_OWNER"]))
+              req=urllib.request.Request("https://api.github.com/graphql",data=json.dumps(data).encode(),headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=60) as response:
+                  result=json.load(response)
+              if result.get("errors"): raise RuntimeError(result["errors"])
+              u=result["data"]["user"]
+              return u["repositories"]["totalCount"],{i:u[f"d{i}"]["totalCommitContributions"] for i in range(1,now.day+1)}
+          today=now
+          def draw(now,repos,counts,sample=False):
+              weeks=calendar.Calendar(6).monthdayscalendar(now.year,now.month)
+              h=220+len(weeks)*94
+              svg=[f'<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="{h}" viewBox="0 0 1080 {h}" font-family="Segoe UI,Arial,sans-serif"><title>{now:%B %Y} - {sum(counts.values())} commits</title>',"""
           <defs>
-            <radialGradient id="background"
-              cx="75%" cy="45%" r="78%">
-              <stop offset="0%" stop-color="#0b2949"/>
-              <stop offset="100%" stop-color="#060e1b"/>
-            </radialGradient>
-
-            <radialGradient id="glow">
-              <stop offset="0%" stop-color="#82f5ff"
-                stop-opacity=".9"/>
-              <stop offset="35%" stop-color="#168cff"
-                stop-opacity=".5"/>
-              <stop offset="100%" stop-color="#168cff"
-                stop-opacity="0"/>
-            </radialGradient>
-
-            <filter id="blur" x="-100%" y="-100%"
-              width="300%" height="300%">
-              <feGaussianBlur stdDeviation="4"/>
-            </filter>
+          <radialGradient id="bg" cx="72%" cy="45%" r="78%"><stop stop-color="#0a2746"/><stop offset="1" stop-color="#060e1b"/></radialGradient>
+          <radialGradient id="glow"><stop stop-color="#6df5ff" stop-opacity=".8"/><stop offset=".32" stop-color="#159dff" stop-opacity=".48"/><stop offset="1" stop-color="#096cff" stop-opacity="0"/></radialGradient>
+          <filter id="blur" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="4"/></filter>
           </defs>
-
           <style>
-            @keyframes signal {
-              from { stroke-dashoffset: 20; }
-              to { stroke-dashoffset: -440; }
-            }
-
-            @keyframes breathe {
-              0%,100% { opacity: .35; }
-              50% { opacity: 1; }
-            }
-
-            @keyframes ring {
-              0% { r: 14px; opacity: 1; }
-              100% { r: 28px; opacity: 0; }
-            }
-
-            @keyframes dateGlow {
-              0%,100% { opacity: .35; }
-              50% { opacity: .95; }
-            }
-
-            .flow {
-              animation: signal 3s linear infinite;
-            }
-
-            .neuron {
-              animation: breathe 3.5s ease-in-out infinite;
-            }
-
-            .today {
-              animation: ring 2s ease-out infinite;
-            }
-
-            .dateGlow {
-              animation: dateGlow 3s ease-in-out infinite;
-            }
-
-            @media (prefers-reduced-motion: reduce) {
-              .flow { display: none; }
-              .neuron, .today, .dateGlow {
-                animation: none;
-              }
-            }
-          </style>
-          """)
-
-          add(
-              f'<rect width="1080" height="{height}" '
-              'rx="24" fill="url(#background)" '
-              'stroke="#193754"/>'
-          )
-
-          def text(x, y, value, size=18,
-                   color="#a1bcd9", weight=400,
-                   anchor="middle", extra=""):
-
-              add(
-                  f'<text x="{x}" y="{y}" '
-                  f'fill="{color}" font-size="{size}" '
-                  f'font-weight="{weight}" '
-                  f'text-anchor="{anchor}" {extra}>'
-                  f'{value}</text>'
-              )
-
-          # Header
-
-          text(
-              45, 43, "COMMIT ACTIVITY",
-              16, "#60dfff", 600, "start",
-              'letter-spacing="3"'
-          )
-
-          text(
-              43, 89, now.strftime("%B %Y"),
-              39, "#edf6ff", 700, "start"
-          )
-
-          stats = [
-              (514, "Public Repositories", repos),
-              (731, "Monthly Commits", sum(counts.values())),
-              (948, "Today", counts[now.day])
-          ]
-
-          for x, title, value in stats:
-
-              add(
-                  f'<path d="M{x-110} 30v60" '
-                  'stroke="#24415d"/>'
-              )
-
-              text(x, 46, title, 18)
-              text(x, 88, value, 34, "#79ddff", 600)
-
-          add(
-              f'<path d="M40 117H1040 '
-              f'M40 {height-62}H1040" '
-              'stroke="#24415d"/>'
-          )
-
-          # Weekday labels
-
-          weekdays = [
-              "SUN", "MON", "TUE", "WED",
-              "THU", "FRI", "SAT"
-          ]
-
-          for j, day in enumerate(weekdays):
-              text(
-                  108 + 144*j, 151,
-                  day, 16, "#8aaaca", 600
-              )
-
-          # Calendar positions
-
-          points = {}
-
-          for row, week in enumerate(weeks):
-              for col, day in enumerate(week):
-                  if day:
-                      points[day] = (
-                          108 + 144*col,
-                          193 + 96*row
-                      )
-
-          active = [
-              d for d in points if counts.get(d, 0) > 0
-          ]
-
-          # Animated neural connections
-
-          for i, day in enumerate(active):
-
-              x, y = points[day]
-
-              nearby = [
-                  a for a in active[i+1:]
-                  if a-day in (1, 2, 6, 7, 8)
-                  and abs(points[a][0]-x) <= 288
-                  and abs(points[a][1]-y) <= 96
-              ]
-
-              for target in nearby[:2]:
-
-                  u, v = points[target]
-
-                  if u == x:
-                      path = (
-                          f'M{x} {y} '
-                          f'Q{x+55} {y+48} {u} {v}'
-                      )
-                  else:
-                      path = f'M{x} {y} L{u} {v}'
-
-                  delay = ((day+target) % 29) / 10
-
-                  add(
-                      f'<path d="{path}" fill="none" '
-                      'stroke="#3185cc" '
-                      'stroke-width="1.5" opacity=".5"/>'
-                  )
-
-                  add(
-                      f'<path class="flow" '
-                      f'd="{path}" fill="none" '
-                      'stroke="#80f5ff" stroke-width="3" '
-                      'stroke-linecap="round" '
-                      'stroke-dasharray="12 448" '
-                      f'style="animation-delay:-{delay}s"/>'
-                  )
-
-          # Commit intensity colours
-
-          palette = [
-              "#8395ae",
-              "#539aff",
-              "#3ebfff",
-              "#65ebff",
-              "#e3ffff"
-          ]
-
-          # Neurons and glowing dates
-
-          for day, (x, y) in points.items():
-
-              commits = counts.get(day, 0)
-
-              level = sum(
-                  commits >= threshold
-                  for threshold in [1, 3, 6, 10]
-              )
-
-              color = (
-                  palette[level]
-                  if day <= now.day
-                  else "#42566e"
-              )
-
-              delay = round((day % 9) / 3, 2)
-
-              add(
-                  f'<g><title>{now:%B} {day} - '
-                  f'{commits} commits</title>'
-              )
-
-              if level > 0:
-
-                  add(
-                      f'<circle class="neuron" '
-                      f'cx="{x}" cy="{y}" '
-                      f'r="{20+level*3}" '
-                      'fill="url(#glow)" '
-                      f'style="animation-delay:-{delay}s"/>'
-                  )
-
-                  text(
-                      x, y+43, day,
-                      25, color, 700, "middle",
-                      'class="dateGlow" filter="url(#blur)" '
-                      f'style="animation-delay:-{delay}s"'
-                  )
-
-              # Current date pulsing ring
-
-              if day == now.day:
-
-                  add(
-                      f'<circle cx="{x}" cy="{y}" '
-                      'r="16" fill="none" '
-                      'stroke="#58ddff" stroke-width="2"/>'
-                  )
-
-                  add(
-                      f'<circle class="today" '
-                      f'cx="{x}" cy="{y}" '
-                      'r="20" fill="none" '
-                      'stroke="#5eeaff" stroke-width="2"/>'
-                  )
-
-              # Main neuron
-
-              add(
-                  f'<circle cx="{x}" cy="{y}" '
-                  f'r="{4+level*1.6}" fill="{color}"/>'
-              )
-
-              # Visible date
-
-              text(
-                  x, y+43, day,
-                  25, color,
-                  700 if level else 500
-              )
-
-              add("</g>")
-
-          # Footer
-
-          text(
-              42, height-25,
-              now.strftime("Updated %d %b, %H:%M") +
-              " · Bangladesh Time",
-              16, "#8aaaca", 400, "start"
-          )
-
-          text(
-              570, height-25,
-              "Commits", 16
-          )
-
-          for i, label in enumerate(
-              ["0", "1–2", "3–5", "6–9", "10+"]
-          ):
-
-              x = 653 + i*82
-
-              add(
-                  f'<circle cx="{x}" '
-                  f'cy="{height-31}" '
-                  f'r="{4+i}" fill="{palette[i]}"/>'
-              )
-
-              text(
-                  x+16, height-25, label,
-                  16, palette[i], 500, "start"
-              )
-
-          add("</svg>")
-
-          with open("activity.svg", "w", encoding="utf-8") as file:
-              file.write("".join(svg))
-
-      - name: Publish updated calendar
+          @keyframes send{from{stroke-dashoffset:20}to{stroke-dashoffset:-440}}
+          @keyframes breathe{0%,100%{opacity:.35}50%{opacity:1}}
+          @keyframes ring{0%{r:14px;opacity:1}100%{r:27px;opacity:0}}
+          .flow{animation:send 3s linear infinite}.lit{animation:breathe 3.6s ease-in-out infinite}.today{animation:ring 2s ease-out infinite}
+          @media(prefers-reduced-motion:reduce){.flow{display:none}.lit,.today{animation:none}}
+          </style>""",f'<rect width="1080" height="{h}" rx="24" fill="url(#bg)"/>']
+              add=svg.append
+              def text(x,y,s,size=18,c="#a1bcd9",weight=400,anchor="middle",extra=""):
+                  add(f'<text x="{x}" y="{y}" fill="{c}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" {extra}>{s}</text>')
+              text(45,43,"COMMIT ACTIVITY",16,"#60dfff",600,"start",'letter-spacing="3"')
+              text(43,89,now.strftime("%B %Y"),39,"#edf6ff",700,"start")
+              for x,label,value in [(514,"Public repos",repos),(731,"Month commits",sum(counts.values())),(948,"Today",counts[now.day]) if now==today else (948,"Active days",sum(bool(n) for n in counts.values()))]:
+                  add(f'<path d="M{x-110} 30v60" stroke="#24415d"/>')
+                  text(x,46,label,18)
+                  text(x,88,value,34,"#79ddff",600)
+              add(f'<path d="M40 117H1040M40 {h-62}H1040" stroke="#24415d"/>')
+              for j,day in enumerate("Sun Mon Tue Wed Thu Fri Sat".split()):
+                  text(108+144*j,151,day,19)
+              points={d:(108+144*j,193+94*i) for i,row in enumerate(weeks) for j,d in enumerate(row) if d}
+              active=[d for d in points if counts.get(d,0)]
+              for i,d in enumerate(active):
+                  x,y=points[d]
+                  near=[a for a in active[i+1:] if a-d in (1,2,6,7,8) and abs(points[a][0]-x)<=288 and abs(points[a][1]-y)<=94]
+                  for a in near[:2]:
+                      u,v=points[a]
+                      curve=f'M{x} {y} Q{x+48} {y+47} {u} {v}' if u==x else f'M{x} {y} L{u} {v}'
+                      add(f'<path d="{curve}" fill="none" stroke="#3185cc" stroke-width="1.6" opacity=".52"/><path class="flow" style="animation-delay:-{(d+a)%29/10}s" d="{curve}" fill="none" stroke="#80f5ff" stroke-width="3" stroke-linecap="round" stroke-dasharray="12 448"/>')
+              palette=["#8395ae","#539aff","#3ebfff","#65ebff","#e3ffff"]
+              for d,(x,y) in points.items():
+                  n=counts.get(d,0)
+                  level=sum(n>=k for k in [1,3,6,10])
+                  c=palette[level] if d<=now.day else "#526780"
+                  add(f'<g><title>{now:%B} {d} - {n} commits</title>')
+                  if level:
+                      add(f'<circle class="lit" style="animation-delay:-{d%9/3:.2f}s" cx="{x}" cy="{y}" r="{20+level*3}" fill="url(#glow)"/>')
+                      text(x,y+42,d,24,c,700,extra='filter="url(#blur)" opacity=".72"')
+                  if now.date()==today.date() and d==now.day:
+                      add(f'<circle cx="{x}" cy="{y}" r="16" fill="none" stroke="#58ddff" stroke-width="2"/><circle class="today" cx="{x}" cy="{y}" r="20" fill="none" stroke="#5eeaff" stroke-width="2"/>')
+                  add(f'<circle cx="{x}" cy="{y}" r="{4+level*1.6}" fill="{c}"/>')
+                  text(x,y+42,d,24,c,700 if level else 500)
+                  add("</g>")
+              text(42,h-25,(now.strftime("Updated %d %b, %H:%M") if now==today else "Monthly archive")+" · Dhaka time",16,anchor="start")
+              text(570,h-25,"Commits",16)
+              for i,s in enumerate(["0","1–2","3–5","6–9","10+"]):
+                  x=653+i*82
+                  add(f'<circle cx="{x}" cy="{h-31}" r="{4+i}" fill="{palette[i]}"/>')
+                  text(x+16,h-25,s,16,palette[i],500,"start")
+              return "".join(svg)+"</svg>"
+          def annual(year,data):
+              weeks=[]
+              for date,count in data.items():
+                  day=(date.weekday()+1)%7
+                  if not weeks or day==0: weeks.append({"contributionDays":[]})
+                  level=sum(count>=k for k in [1,3,6,10])
+                  weeks[-1]["contributionDays"].append(dict(date=str(date),weekday=day,contributionCount=count,contributionLevel=["NONE","FIRST_QUARTILE","SECOND_QUARTILE","THIRD_QUARTILE","FOURTH_QUARTILE"][level]))
+              palette=["#203751","#1755a1","#2389ed","#45baff","#89f4ff"]
+              levels=["NONE","FIRST_QUARTILE","SECOND_QUARTILE","THIRD_QUARTILE","FOURTH_QUARTILE"]
+              svg=['''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="392" viewBox="0 0 1200 392" font-family="Segoe UI,Arial,sans-serif">
+              <title>Annual commit network</title>
+              <defs>
+              <radialGradient id="bg" cx="76%" cy="50%" r="70%"><stop stop-color="#0a2443"/><stop offset="1" stop-color="#060e1b"/></radialGradient>
+              <radialGradient id="halo"><stop stop-color="#48cfff" stop-opacity=".75"/><stop offset="1" stop-color="#127afa" stop-opacity="0"/></radialGradient>
+              </defs>
+              <style>
+              @keyframes signal{from{stroke-dashoffset:10}to{stroke-dashoffset:-170}}
+              @keyframes fire{0%,100%{opacity:.22}50%{opacity:.92}}
+              .signal{animation:signal 4.6s linear infinite}
+              .fire{animation:fire 3s ease-in-out infinite}
+              @media(prefers-reduced-motion:reduce){.signal{display:none}.fire{animation:none;opacity:.45}}
+              </style>
+              <rect width="1200" height="392" rx="20" fill="url(#bg)"/>
+              <path d="M40 114H1160M391 32V89M805 32V89" stroke="#203b56"/>
+              ''']
+              def label(x,y,value,size=17,color="#9dbad7",weight=400):
+                  svg.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}">{value}</text>')
+              for x,title,n in [(44,"Commit activity",year),(435,"Yearly commits",sum(data.values())),(850,"Active days",sum(bool(v) for v in data.values()))]:
+                  label(x,45,title,19)
+                  label(x,91,str(n),39,"#eaf5ff",600)
+              for i,name in [(1,"Mon"),(3,"Wed"),(5,"Fri")]:label(32,193+i*21,name,16)
+              last=-100
+              active=[]
+              nodes=[]
+              for i,w in enumerate(weeks):
+                  x=103+i*20
+                  for d in w["contributionDays"]:
+                      date=dt.date.fromisoformat(d["date"])
+                      if date.day==1 and x-last>=52 and x<1140:
+                          label(x-6,157,date.strftime("%b"),16)
+                          last=x
+                      y=187+21*d["weekday"]
+                      level=levels.index(d["contributionLevel"])
+                      if level:
+                          active.append((x,y))
+                          nodes.append(f'<circle class="fire" style="animation-delay:-{(x+y)%30/10}s" cx="{x}" cy="{y}" r="{9+level*1.7}" fill="url(#halo)"/>')
+                      nodes.append(f'<circle cx="{x}" cy="{y}" r="{[3.1,4.4,5.2,6,6.8][level]}" fill="{palette[level]}"><title>{date} - {d["contributionCount"]} commits</title></circle>')
+              for j,(x,y) in enumerate(active):
+                  near=sorted(((a-x)**2+(b-y)**2,a,b) for a,b in active[j+1:] if 0<a-x<=140 and abs(b-y)<=84)
+                  for k,(_,a,b) in enumerate(near[:1+(j%3==0)]):
+                      path=f'M{x} {y}L{a} {b}'
+                      svg.append(f'<path d="{path}" stroke="#429dff" stroke-opacity=".36" stroke-width="1.3"/>')
+                      delay=((x-103)*.012+k*1.2)%4.6-4.6
+                      svg.append(f'<path class="signal" d="{path}" stroke="#9cfaff" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="6 174" style="animation-delay:{delay:.2f}s"/>')
+              svg.extend(nodes)
+              label(42,364,"January - December  /  Dhaka time",16)
+              label(918,364,"Less",16)
+              for i,color in enumerate(palette):
+                  svg.append(f'<circle cx="{978+24*i}" cy="358" r="{4+i*.7}" fill="{color}"/>')
+              label(1096,364,"More",16)
+              svg.append("</svg>")
+          
+              return "".join(svg)
+          
+          def build():
+              root=pathlib.Path("neural-views")
+              root.mkdir(exist_ok=True)
+              def save(name,content):
+                  (root/name).write_text(content,encoding="utf-8")
+              years=[today.year-1,today.year]
+              months=[]
+              for year in years:
+                  data={}
+                  for month in range(1,13):
+                      last=calendar.monthrange(year,month)[1]
+                      end=today.replace(year=year,month=month,day=last,hour=23,minute=59,second=59)
+                      if (year,month)<=(today.year,today.month):
+                          end=min(today,end)
+                          repos,counts=load_counts(end)
+                          time.sleep(1)
+                          tag=end.strftime("%Y-%m")
+                          months.append(tag)
+                          picture=draw(end,repos,counts)
+                          save(tag+".svg",picture)
+                          if end==today: pathlib.Path("activity.svg").write_text(picture,encoding="utf-8")
+                      else:
+                          counts={}
+                      for d in range(1,last+1):
+                          data[dt.date(year,month,d)]=counts.get(d,0)
+                  save(str(year)+".svg",annual(year,data))
+              def link(name,target):
+                  return f"[{name}]({target}.md)"
+              def page(tag,nav,year):
+                  row=" · ".join(link(calendar.month_abbr[int(m[-2:])],m) if m!=tag else "**"+calendar.month_abbr[int(m[-2:])]+"**" for m in months if m.startswith(year))
+                  body="  |  ".join(nav)+"\n\n"+f"![Commit activity for {tag}]({tag}.svg)\n\n"+row+"\n"
+                  save(tag+".md",body)
+                  return body
+              for i,m in enumerate(months):
+                  nav=[link("← Previous month",months[i-1])] if i else []
+                  nav.extend([link("This month",months[-1]),link("Year view",m[:4])])
+                  if i+1<len(months): nav.append(link("Next month →",months[i+1]))
+                  body=page(m,nav,m[:4])
+                  if i==len(months)-1: save("month.md",body)
+                  if i==len(months)-2: save("previous.md",body)
+              for y in years:
+                  year=str(y)
+                  nav=[link("Month view",[m for m in months if m.startswith(year)][-1]),link("This month",months[-1])]
+                  nav.extend(link(str(z),str(z)) if z!=y else f"**{y}**" for z in years)
+                  body=page(year,nav,year)
+                  if y==today.year: save("year.md",body)
+          if __name__=="__main__": build()
+      - name: Publish calendar
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add activity.svg
+          git add activity.svg neural-views/
           git diff --cached --quiet && exit 0
-          git commit -m "Update neural commit calendar"
+          git commit -m "Refresh profile calendar"
           git push
