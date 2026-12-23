@@ -1,0 +1,105 @@
+name: Neural calendar
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+  push:
+    paths:
+      - '.github/workflows/activity.yml'
+      - '.github/workflows/neural-calendar.yml'
+permissions:
+  contents: write
+concurrency: profile-activity
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Draw activity calendar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import datetime as dt, json, os, urllib.request, pathlib
+          now = dt.datetime.now(dt.timezone.utc)
+          start = now.replace(hour=0,minute=0,second=0,microsecond=0)
+          query = """query($login:String!, $start:DateTime!){
+            user(login:$login){
+              repositories(privacy:PUBLIC,ownerAffiliations:[OWNER]){totalCount}
+              today:contributionsCollection(from:$start){totalCommitContributions}
+              contributionsCollection{contributionCalendar{
+                totalContributions weeks{contributionDays{date weekday contributionCount contributionLevel}}
+              }}
+            }
+          }"""
+          payload = dict(query=query,variables=dict(login=os.environ["GITHUB_REPOSITORY_OWNER"],start=start.strftime("%Y-%m-%dT00:00:00Z")))
+          req = urllib.request.Request("https://api.github.com/graphql",data=json.dumps(payload).encode(),headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Content-Type":"application/json"})
+          with urllib.request.urlopen(req,timeout=45) as response:
+              result=json.load(response)
+          if result.get("errors"): raise RuntimeError(result["errors"])
+          user=result["data"]["user"]
+          cal=user["contributionsCollection"]["contributionCalendar"]
+          weeks=cal["weeks"]
+          palette=["#203751","#1755a1","#2389ed","#45baff","#89f4ff"]
+          levels=["NONE","FIRST_QUARTILE","SECOND_QUARTILE","THIRD_QUARTILE","FOURTH_QUARTILE"]
+          svg=['''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="392" viewBox="0 0 1200 392" font-family="Segoe UI,Arial,sans-serif">
+          <title>Annual contribution network</title>
+          <defs>
+          <radialGradient id="bg" cx="76%" cy="50%" r="70%"><stop stop-color="#0a2443"/><stop offset="1" stop-color="#060e1b"/></radialGradient>
+          <radialGradient id="halo"><stop stop-color="#48cfff" stop-opacity=".75"/><stop offset="1" stop-color="#127afa" stop-opacity="0"/></radialGradient>
+          </defs>
+          <style>
+          @keyframes signal{from{stroke-dashoffset:10}to{stroke-dashoffset:-170}}
+          @keyframes fire{0%,100%{opacity:.22}50%{opacity:.92}}
+          .signal{animation:signal 4.6s linear infinite}
+          .fire{animation:fire 3s ease-in-out infinite}
+          @media(prefers-reduced-motion:reduce){.signal{display:none}.fire{animation:none;opacity:.45}}
+          </style>
+          <rect width="1200" height="392" rx="20" fill="url(#bg)"/>
+          <path d="M40 114H1160M391 32V89M805 32V89" stroke="#203b56"/>
+          ''']
+          def label(x,y,value,size=17,color="#9dbad7",weight=400):
+              svg.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}">{value}</text>')
+          for x,title,n in [(44,"Public repositories",user["repositories"]["totalCount"]),(435,"Contributions in the past year",cal["totalContributions"]),(850,"Commits today (UTC)",user["today"]["totalCommitContributions"])]:
+              label(x,45,title,19)
+              label(x,91,f"{n:,}",39,"#eaf5ff",600)
+          for i,name in [(1,"Mon"),(3,"Wed"),(5,"Fri")]:label(32,193+i*21,name,16)
+          last=-100
+          active=[]
+          nodes=[]
+          for i,w in enumerate(weeks):
+              x=103+i*20
+              for d in w["contributionDays"]:
+                  date=dt.date.fromisoformat(d["date"])
+                  if date.day==1 and x-last>=52 and x<1140:
+                      label(x-6,157,date.strftime("%b"),16)
+                      last=x
+                  y=187+21*d["weekday"]
+                  level=levels.index(d["contributionLevel"])
+                  if level:
+                      active.append((x,y))
+                      nodes.append(f'<circle class="fire" style="animation-delay:-{(x+y)%30/10}s" cx="{x}" cy="{y}" r="{9+level*1.7}" fill="url(#halo)"/>')
+                  nodes.append(f'<circle cx="{x}" cy="{y}" r="{[3.1,4.4,5.2,6,6.8][level]}" fill="{palette[level]}"><title>{date} - {d["contributionCount"]} contributions</title></circle>')
+          for j,(x,y) in enumerate(active):
+              near=sorted(((a-x)**2+(b-y)**2,a,b) for a,b in active[j+1:] if 0<a-x<=140 and abs(b-y)<=84)
+              for k,(_,a,b) in enumerate(near[:1+(j%3==0)]):
+                  path=f'M{x} {y}L{a} {b}'
+                  svg.append(f'<path d="{path}" stroke="#429dff" stroke-opacity=".36" stroke-width="1.3"/>')
+                  delay=((x-103)*.012+k*1.2)%4.6-4.6
+                  svg.append(f'<path class="signal" d="{path}" stroke="#9cfaff" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="6 174" style="animation-delay:{delay:.2f}s"/>')
+          svg.extend(nodes)
+          label(42,364,now.strftime("Updated %d %b %Y  /  %H:%M UTC"),16)
+          label(918,364,"Less",16)
+          for i,color in enumerate(palette):
+              svg.append(f'<circle cx="{978+24*i}" cy="358" r="{4+i*.7}" fill="{color}"/>')
+          label(1096,364,"More",16)
+          svg.append("</svg>")
+          pathlib.Path("activity.svg").write_text("".join(svg),encoding="utf-8")
+      - name: Publish calendar
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add activity.svg
+          git diff --cached --quiet && exit 0
+          git commit -m "Refresh profile calendar"
+          git push
